@@ -1,0 +1,19 @@
+name: Diag (temporary)
+on:
+  push:
+    branches: [ feat/email-extraction-job-webhooks ]
+permissions:
+  contents: read
+jobs:
+  d:
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.14', cache: pip }
+      - run: pip install -q -r requirements.txt && playwright install --with-deps chromium >/dev/null
+      - run: PYTHONPATH=. python scripts/_diag.py
