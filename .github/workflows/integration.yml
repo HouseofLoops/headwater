@@ -1,0 +1,84 @@
+# Checks that need something real which the unit tests replace with a fake:
+# a browser, and Redis across a restart. Neither talks to Google.
+name: Integration
+
+on:
+  push:
+    branches-ignore: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Maps scraper in a real browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+      - name: Install
+        run: |
+          pip install -r requirements-dev.txt
+          playwright install --with-deps chromium
+      - name: Browser tests
+        env:
+          REQUIRE_BROWSER_TESTS: '1'
+        run: pytest -q tests/test_maps_browser.py
+
+  durability:
+    name: Webhooks survive a restart (Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: [ '6379:6379' ]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      REDIS_URL: redis://localhost:6379
+      API_KEY: integration-key
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Register, restart, read back
+        run: |
+          set -euo pipefail
+          HOOKS=http://localhost:8000/api/v1/google-maps/webhooks
+          start() {
+            uvicorn main:app --port 8000 >> server.log 2>&1 &
+            APP=$!
+            curl -sS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:8000/health
+          }
+          start
+          ID=$(curl -fsS -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+            -d '{"url":"https://example.com/hook","events":["job.completed"]}' "$HOOKS" | jq -er .webhook_id)
+          kill "$APP"; wait "$APP" || true
+          start
+          curl -fsS -H "X-API-Key: $API_KEY" "$HOOKS" | jq -e --arg id "$ID" '.webhooks | any(.webhook_id == $id)'
+          kill "$APP"
+      - name: Show server log
+        if: failure()
+        run: tail -40 server.log

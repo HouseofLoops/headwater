@@ -40,6 +40,7 @@ class GoogleMapsScraper(PlaceDetailsMixin):
     # Google Maps base URL
     MAPS_URL = "https://www.google.com/maps"
     SEARCH_URL = "https://www.google.com/maps/search/"
+    CARD_SELECTOR = "div[role='feed'] > div > div[jsaction]"
 
     def __init__(self, proxy: str | None = None, headless: bool = True):
         """
@@ -55,6 +56,7 @@ class GoogleMapsScraper(PlaceDetailsMixin):
         self._playwright = None
         self._semaphore: asyncio.Semaphore | None = None
         self._init_lock = asyncio.Lock()
+        self._results_url: str | None = None
         # Per-search extraction bookkeeping; see _assert_selectors_fresh.
         self._candidates = 0
         self._unverified_empty = False
@@ -247,6 +249,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
             logger.info(f"Searching Google Maps: {query}")
             logger.info(f"URL: {url}")
 
+            self._results_url = url
+
             # Navigate to search
             await page.goto(url, wait_until="domcontentloaded", timeout=60000)
             logger.info("Page loaded (domcontentloaded)")
@@ -343,6 +347,24 @@ class GoogleMapsScraper(PlaceDetailsMixin):
 
         return results
 
+    async def _return_to_results(self, page, selector: str) -> None:
+        """Get back to the results list after opening a place.
+
+        Going back is not enough. In some sessions Google replaces the history
+        entry instead of adding one, so "back" leaves Maps for ``about:blank``.
+        Every remaining card then looked absent and was skipped silently: the
+        search reported success with one place. When the list is not there after
+        going back, load the search again; places already read are skipped by
+        name.
+        """
+        await page.go_back()
+        await asyncio.sleep(1)
+        if await page.locator(selector).count() > 0 or not self._results_url:
+            return
+        logger.info("Results list lost after going back; reloading the search")
+        await page.goto(self._results_url, wait_until="domcontentloaded", timeout=60000)
+        await page.wait_for_selector(selector, timeout=10000)
+
     def _assert_selectors_fresh(self, query: str, results_loaded: bool) -> None:
         """Raise if this search's emptiness is a parser failure, not a real zero.
 
@@ -433,9 +455,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
                     results.append(place_data)
                     logger.debug(f"Extracted: {place_data.get('title', 'Unknown')}")
 
-                # Go back
-                await page.go_back()
-                await asyncio.sleep(1)
+                if len(results) < max_results:
+                    await self._return_to_results(page, "a[href*='/maps/place/']")
 
             except Exception as e:
                 logger.warning(f"Error extracting link {i}: {e}")
@@ -458,7 +479,7 @@ class GoogleMapsScraper(PlaceDetailsMixin):
 
         while len(results) < max_results and scroll_count < max_scrolls:
             # Find all place cards in the feed
-            place_cards = page.locator("div[role='feed'] > div > div[jsaction]")
+            place_cards = page.locator(self.CARD_SELECTOR)
             card_count = await place_cards.count()
 
             if card_count == 0 and not results:
@@ -475,7 +496,7 @@ class GoogleMapsScraper(PlaceDetailsMixin):
                         f"result-card markup has changed",
                         attempted=0,
                         extracted=0,
-                        missing=["div[role='feed'] > div > div[jsaction]"],
+                        missing=[self.CARD_SELECTOR],
                     )
 
                 # Neither cards nor place links matched inside a feed that did
@@ -540,9 +561,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
                         results.append(place_data)
                         logger.debug(f"Extracted: {place_data.get('title', 'Unknown')}")
 
-                    # Go back to results
-                    await page.go_back()
-                    await asyncio.sleep(1)
+                    if len(results) < max_results:
+                        await self._return_to_results(page, self.CARD_SELECTOR)
 
                 except Exception as e:
                     logger.warning(f"Error extracting card {i}: {e}")

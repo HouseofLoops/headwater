@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through the configured proxy.
 - **`job.completed` and `job.failed` webhooks were never sent.** Both could be
   subscribed to, but only `monitor.changed` was delivered.
+- **Maps searches sometimes returned one place and reported success.** Going
+  back from a place could leave Maps entirely, after which every remaining
+  result was skipped without an error. The search is now reloaded.
 - **Webhook deliveries could fail on hosts without IPv6.** The connection is
   pinned to one resolved address, which could be an unreachable IPv6 one. IPv4
   is now preferred.

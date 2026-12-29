@@ -42,8 +42,11 @@ def main() -> None:
         lines.append(f"| {place['name']} | {place['email_status']} | {len(place['emails'] or [])} |")
 
     problems = []
-    if not places:
-        problems.append("Maps returned no businesses; Google may be blocking this server.")
+    # Asking for 5 and quietly getting 1 is how a real bug once looked.
+    if len(places) < 4:
+        problems.append(
+            f"Maps returned {len(places)} of 5 businesses; results are going missing or Google is blocking."
+        )
     if any(p["email_status"] not in KNOWN_STATUSES for p in places + known):
         problems.append("a place has no email_status, so extraction did not run.")
     if not any(e.endswith(f"@{KNOWN_DOMAIN}") for p in known for e in p["emails"] or []):

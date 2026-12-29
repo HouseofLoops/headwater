@@ -11,7 +11,10 @@ name: Maps live check
 on:
   push:
     branches: [ feat/email-extraction-job-webhooks ]
-  # Only available once this file is on the default branch.
+  # Both only work once this file is on the default branch. The weekly run is
+  # what notices Google changing its page before a real job does.
+  schedule:
+    - cron: '23 14 * * 1'
   workflow_dispatch:
 
 permissions:

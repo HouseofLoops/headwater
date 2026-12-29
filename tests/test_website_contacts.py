@@ -25,6 +25,8 @@ from app.services.record_store import RecordStore
 PUBLIC_IP = "93.184.215.14"
 OWNER = "owner-a"
 OTHER = "owner-b"
+REAL_POST = monitors._post_with_redirect_guard
+REAL_CLIENT = httpx.AsyncClient
 
 
 @pytest.fixture
@@ -336,3 +338,40 @@ def test_register_endpoint_returns_the_secret_once(fastapi_app, test_client, mon
     assert len(created["secret"]) >= 32
     listed = test_client.get("/api/v1/google-maps/webhooks").json()
     assert created["secret"] not in json.dumps(listed)
+
+
+@pytest.mark.asyncio
+async def test_job_webhook_over_a_real_connection(jobs, monkeypatch):
+    """What a receiver such as n8n sees: real HTTP, one failure, then a signed retry."""
+    requests: list[tuple[dict, bytes]] = []
+
+    async def receiver(reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        headers = {k.lower(): v for k, v in (line.split(": ", 1) for line in head.split("\r\n")[1:] if line)}
+        body = await reader.readexactly(int(headers["content-length"]))
+        requests.append((headers, body))
+        status = b"503 Busy" if len(requests) == 1 else b"200 OK"
+        writer.write(b"HTTP/1.1 " + status + b"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(receiver, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    # The guard rightly refuses loopback, so only the target check is replaced.
+    target = url_guard.ValidatedUrl(f"http://n8n.example:{port}/hook", "n8n.example", port, ("127.0.0.1",))
+    hook = await monitors.register_webhook(owner=OWNER, url="https://n8n.example/hook", events=["job.completed"])
+    monkeypatch.setattr(monitors, "validate_webhook_target", lambda url, **_: target)
+    monkeypatch.setattr(monitors, "_post_with_redirect_guard", REAL_POST)
+    monkeypatch.setattr(httpx, "AsyncClient", REAL_CLIENT)
+    monkeypatch.setattr(monitors, "INITIAL_BACKOFF_SECONDS", 0.01)
+    async with server:
+        await jobs.run()
+
+    assert len(requests) == 2
+    headers, body = requests[1]
+    expected = "sha256=" + hmac.new(hook["secret"].encode(), body, hashlib.sha256).hexdigest()
+    assert headers["x-headwater-signature"] == expected
+    assert headers["host"] == "n8n.example"
+    assert json.loads(body)["data"]["job_id"] == "j1"
+    listed = await monitors.list_webhooks(owner=OWNER)
+    assert listed["webhooks"][0]["success_count"] == 1
