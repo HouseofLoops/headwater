@@ -47,6 +47,8 @@ def main() -> None:
         problems.append(
             f"Maps returned {len(places)} of 5 businesses; results are going missing or Google is blocking."
         )
+    if len({p["place_id"] or p["name"] for p in places}) < len(places):
+        problems.append("the same business was returned twice.")
     if any(p["email_status"] not in KNOWN_STATUSES for p in places + known):
         problems.append("a place has no email_status, so extraction did not run.")
     if not any(e.endswith(f"@{KNOWN_DOMAIN}") for p in known for e in p["emails"] or []):

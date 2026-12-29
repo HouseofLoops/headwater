@@ -8,6 +8,7 @@ in via PlaceDetailsMixin.
 import asyncio
 import contextlib
 import logging
+import re
 from typing import Any
 
 from app.services.google_maps.scraper_errors import (
@@ -23,6 +24,16 @@ from app.services.google_maps.scraper_place_details import PlaceDetailsMixin
 # Logs under the facade module's name so log routing and filters keyed on
 # ``app.services.google_maps_scraper`` are unaffected by the split.
 logger = logging.getLogger("app.services.google_maps_scraper")
+
+
+#: Google's id for a place, e.g. ``0x54957...:0xa3bc...``.
+FEATURE_ID = re.compile(r"!1s(0x[0-9a-f]+:0x[0-9a-f]+)")
+#: Quarter-second checks for the details panel after the initial pause.
+PANEL_WAIT_STEPS = 20
+
+
+class PlaceNotShownError(RuntimeError):
+    """A clicked result never replaced the previous place on the page."""
 
 
 class GoogleMapsScraper(PlaceDetailsMixin):
@@ -57,6 +68,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
         self._semaphore: asyncio.Semaphore | None = None
         self._init_lock = asyncio.Lock()
         self._results_url: str | None = None
+        #: Feature ids of the places read in the current search.
+        self._opened: set[str] = set()
         # Per-search extraction bookkeeping; see _assert_selectors_fresh.
         self._candidates = 0
         self._unverified_empty = False
@@ -250,6 +263,7 @@ class GoogleMapsScraper(PlaceDetailsMixin):
             logger.info(f"URL: {url}")
 
             self._results_url = url
+            self._opened = set()
 
             # Navigate to search
             await page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -347,6 +361,38 @@ class GoogleMapsScraper(PlaceDetailsMixin):
 
         return results
 
+    async def _open_place(self, page, link) -> bool:
+        """Click a result and wait until the page has really moved to it.
+
+        A fixed pause was not enough: on a slow response the panel still showed
+        the previous place, which was then read a second time under this one's
+        turn and the real place was lost. Every place has a feature id in both
+        its link and its URL, so the two can be compared.
+
+        Returns:
+            False if this place was already read in this search, which is how an
+            advert for a business that is also listed normally appears.
+        """
+        match = FEATURE_ID.search(await link.get_attribute("href") or "")
+        wanted = match.group(1) if match else None
+        if wanted in self._opened:
+            return False
+
+        await link.click()
+        await asyncio.sleep(1.5)
+        if wanted is None:
+            return True
+        for _ in range(PANEL_WAIT_STEPS):
+            if wanted in page.url:
+                break
+            await asyncio.sleep(0.25)
+        else:
+            shown = FEATURE_ID.search(page.url)
+            if shown and shown.group(1) in self._opened:
+                raise PlaceNotShownError("the details panel still shows an earlier place")
+        self._opened.add(wanted)
+        return True
+
     async def _return_to_results(self, page, selector: str) -> None:
         """Get back to the results list after opening a place.
 
@@ -436,8 +482,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
                 seen_names.add(name)
 
                 # Click the link to get details
-                await link.click()
-                await asyncio.sleep(1.5)
+                if not await self._open_place(page, link):
+                    continue
 
                 self._attempted += 1
                 try:
@@ -541,8 +587,8 @@ class GoogleMapsScraper(PlaceDetailsMixin):
                     seen_names.add(name)
 
                     # Click to get details
-                    await link.click()
-                    await asyncio.sleep(1.5)  # Wait for details panel
+                    if not await self._open_place(page, link):
+                        continue
 
                     # Extract detailed info
                     self._attempted += 1

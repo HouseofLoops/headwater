@@ -24,20 +24,23 @@ PAGE = """<!doctype html><title>Google Maps</title>
 <script>
 document.querySelectorAll("a").forEach(a => a.addEventListener("click", e => {
   e.preventDefault();
-  history[MODE](null, "", a.getAttribute("href"));
-  document.getElementById("panel").innerHTML = `<h1 class="DUwDvf">${a.ariaLabel}</h1>
-    <button data-item-id="address" aria-label="Address: 1 Main St">1 Main St</button>`;
+  setTimeout(() => { history[MODE](null, "", a.getAttribute("href"));
+  document.getElementById("panel").innerHTML = `<h1 class="DUwDvf">${a.ariaLabel.replace(' (ad)', '')}</h1>
+    <button data-item-id="address" aria-label="Address: 1 Main St">1 Main St</button>`; }, DELAY);
 }));
 </script>"""
 
 
-def _page(mode: str) -> str:
+def _page(mode: str, delay_ms: int, adverts: int) -> str:
+    # An advert repeats a listed business under a slightly different label.
+    entries = [(f"{SHOPS[i]} (ad)", i) for i in range(adverts)] + [(name, i) for i, name in enumerate(SHOPS)]
     cards = "".join(
-        f'<div><div jsaction="x"><a aria-label="{n}" href="/maps/place/{n.replace(" ", "+")}/@45.38,-122.59,15z">{n}</a>'
+        f'<div><div jsaction="x"><a aria-label="{label}" '
+        f'href="/maps/place/{SHOPS[i].replace(" ", "+")}/@45.38,-122.59,15z/data=!4m2!3m1!1s0x{i + 1}:0xabc">{label}</a>'
         "</div></div>"
-        for n in SHOPS
+        for label, i in entries
     )
-    return (PAGE % cards).replace("history[MODE]", f"history.{mode}")
+    return (PAGE % cards).replace("history[MODE]", f"history.{mode}").replace("DELAY", str(delay_ms))
 
 
 @pytest.fixture
@@ -51,10 +54,10 @@ def scraper(monkeypatch):
         pytest.skip("Chromium is not installed")
 
     real_sleep = asyncio.sleep
-    monkeypatch.setattr(asyncio, "sleep", lambda s, *a: real_sleep(min(s, 0.02), *a))
+    monkeypatch.setattr(asyncio, "sleep", lambda s, *a: real_sleep(min(s, 0.1), *a))
     loads: list[str] = []
 
-    def build(mode: str) -> GoogleMapsScraper:
+    def build(mode: str = "pushState", delay_ms: int = 0, adverts: int = 0) -> GoogleMapsScraper:
         instance = GoogleMapsScraper()
         create = instance._create_page
 
@@ -63,7 +66,7 @@ def scraper(monkeypatch):
 
             async def serve(route):
                 loads.append(route.request.url)
-                await route.fulfill(content_type="text/html", body=_page(mode))
+                await route.fulfill(content_type="text/html", body=_page(mode, delay_ms, adverts))
 
             await context.route("**/*", serve)
             return page, context
@@ -90,3 +93,17 @@ async def test_every_result_is_read_however_google_records_the_click(scraper, mo
     searches = [u for u in maps.loads if "/maps/search/" in u]
     # The healthy path must not pay for reloads it does not need.
     assert len(searches) == (1 if mode == "pushState" else 4)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", [{"delay_ms": 1500}, {"adverts": 2}], ids=["slow panel", "adverts"])
+async def test_no_place_is_read_twice(scraper, trouble):
+    """Both used to list one business twice and push another off the end."""
+    maps = scraper(**trouble)
+    try:
+        places = await maps.search("auto repair", max_results=4)
+    finally:
+        await maps.close()
+
+    assert [p["title"] for p in places] == SHOPS
