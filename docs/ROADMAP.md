@@ -21,15 +21,13 @@ What Headwater does today, and what is not built yet. Release history is in
 
 Each was checked against the code on 2026-09-23 and is not implemented yet.
 Already done and dropped from this list: response compression, Prometheus
-metrics, dependency-aware health checks, and webhooks for Google Maps monitors.
+metrics, dependency-aware health checks, and webhooks for Google Maps monitors
+and jobs.
 
 ### Reliability and scale
 - **Background task queue** for long-running work (batch transcripts, trends).
   Only Google Maps has async jobs today; there is no general queue (ARQ,
   Celery, Dramatiq).
-- **Webhook on job completion.** `POST /api/v1/google-maps/webhooks` accepts
-  `job.completed` / `job.failed` in `events`, but only `monitor.changed` is
-  ever delivered, so Maps jobs must still be polled.
 - **Circuit breakers** around upstream Google and YouTube calls.
 
 ### API

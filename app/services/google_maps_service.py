@@ -122,7 +122,8 @@ class GoogleMapsService(
             language: Language code (default: "en")
             max_results: Maximum number of results (default: 20)
             depth: Crawl depth (default: 1) - not used in native mode
-            email_extraction: Whether to extract emails - not yet implemented
+            email_extraction: Read published emails and social links from each
+                place's website
             zoom: Map zoom level (1-21, default: 15)
             geo_coordinates: Optional geo coordinates for search center
 
@@ -446,6 +447,10 @@ class GoogleMapsService(
                 "related_places": place.get("related_places") or [],
                 # Contact info (from email extraction)
                 "emails": place.get("emails") or place.get("email"),
+                # None unless email_extraction was requested. Tells "publishes
+                # no address" apart from "the website could not be read".
+                "email_status": place.get("email_status"),
+                "email_source": place.get("email_source"),
                 "social_media": {
                     "facebook": place.get("facebook"),
                     "instagram": place.get("instagram"),

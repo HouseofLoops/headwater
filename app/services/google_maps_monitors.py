@@ -73,6 +73,7 @@ __all__ = [
     "delete_monitor",
     "delete_webhook",
     "deliver_webhook",
+    "fire_event",
     "get_monitor",
     "get_place_history",
     "list_monitors",
@@ -124,6 +125,8 @@ DELIVERY_HEADER = "X-Headwater-Delivery"
 TIMESTAMP_HEADER = "X-Headwater-Timestamp"
 
 MONITOR_CHANGED_EVENT = "monitor.changed"
+JOB_COMPLETED_EVENT = "job.completed"
+JOB_FAILED_EVENT = "job.failed"
 
 # Name of the setting/environment variable holding the hosts webhooks may be
 # delivered to. See :func:`_webhook_allowed_hosts` for what happens when it is
@@ -734,6 +737,31 @@ async def _record_delivery_outcome(
     await _webhook_store().put(owner, webhook_id, data)
 
 
+async def fire_event(*, owner: str, event: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Deliver ``event`` to every webhook of ``owner`` subscribed to it.
+
+    Webhooks are independent: they are delivered concurrently, so one that is
+    down and retrying does not hold up the others.
+    """
+    registered = await _webhook_store().list_for_owner(
+        owner,
+        limit=100,
+        predicate=lambda r: event in (r.data.get("events") or []),
+    )
+    outcomes = await asyncio.gather(
+        *(deliver_webhook(owner=owner, webhook_id=r.id, event=event, payload=payload) for r in registered),
+        return_exceptions=True,
+    )
+    results: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        if isinstance(outcome, WebhookNotFound):  # deleted since it was listed
+            continue
+        if isinstance(outcome, BaseException):
+            raise outcome
+        results.append(outcome)
+    return results
+
+
 async def _fire_monitor_webhooks(
     *,
     owner: str,
@@ -757,25 +785,7 @@ async def _fire_monitor_webhooks(
         "detected_at": _iso(_now()),
     }
 
-    results: list[dict[str, Any]] = []
-
-    registered = await _webhook_store().list_for_owner(
-        owner,
-        limit=100,
-        predicate=lambda r: MONITOR_CHANGED_EVENT in (r.data.get("events") or []),
-    )
-    for record in registered:
-        try:
-            results.append(
-                await deliver_webhook(
-                    owner=owner,
-                    webhook_id=record.id,
-                    event=MONITOR_CHANGED_EVENT,
-                    payload=payload,
-                )
-            )
-        except WebhookNotFound:
-            continue
+    results = await fire_event(owner=owner, event=MONITOR_CHANGED_EVENT, payload=payload)
 
     inline_url = monitor.get("webhook_url")
     if inline_url:

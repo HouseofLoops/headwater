@@ -214,6 +214,13 @@ class PlaceResult(BaseModel):
 
     # Contact Information (from email extraction)
     emails: list[str] | None = Field(None, description="Extracted email addresses (requires email_extraction=true)")
+    email_status: str | None = Field(
+        None,
+        description=(
+            "Outcome of email_extraction: found, not_found, no_website, website_unreadable or social_profile_only"
+        ),
+    )
+    email_source: str | None = Field(None, description="Page the email addresses were read from")
     social_media: dict | None = Field(
         None,
         description="Social media profile links",

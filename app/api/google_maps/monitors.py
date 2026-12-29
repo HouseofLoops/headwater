@@ -204,6 +204,12 @@ async def register_webhook(
         "data": { ... }
     }
     ```
+
+    Job events carry a summary (`job_id`, `status`, `query`, `total`, `error`,
+    `results_path`), not the places; fetch those from `results_path`.
+
+    The response contains the signing `secret`. It is shown only once. Verify
+    `X-Headwater-Signature` as `sha256=` + HMAC-SHA256 of the raw body.
     """
     logger.info("Register webhook: %s", scrub(request.url))
 
@@ -220,6 +226,9 @@ async def register_webhook(
             "webhook_id": result.get("webhook_id"),
             "url": request.url,
             "events": request.events,
+            # Shown once, here. Without it a caller who let the server generate
+            # the secret could never verify a signature.
+            "secret": result.get("secret"),
             "status": "active",
             "timestamp": datetime.now().isoformat(),
         }

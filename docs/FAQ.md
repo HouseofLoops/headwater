@@ -93,10 +93,11 @@ YouTube is refusing requests from your server's IP.
 
 ### Does Headwater send webhooks?
 
-Yes, for Google Maps monitors. `POST /api/v1/google-maps/monitors` watches a
+Yes, for Google Maps monitors and search jobs. `POST /api/v1/google-maps/monitors` watches a
 place (`place_id` or `url`) every `check_interval_hours` and can take a
 `webhook_url` for change notifications; `POST /api/v1/google-maps/webhooks`
-registers a receiver for a list of `events`. Webhook targets must resolve to public addresses, and
+registers a receiver for a list of `events` (`job.completed`, `job.failed`,
+`monitor.changed`) and returns the signing secret once. Webhook targets must resolve to public addresses, and
 `MAPS_WEBHOOK_ALLOWED_HOSTS` can restrict them further.
 
 ## Troubleshooting

@@ -59,6 +59,8 @@ from app.services.google_maps.scraper_limits import (
     get_max_concurrent_browsers,
     get_max_fanout,
 )
+from app.services.google_maps.website_contacts import enrich_places
+from app.services.google_maps_monitors import JOB_COMPLETED_EVENT, JOB_FAILED_EVENT, fire_event
 from app.services.record_store import (
     RecordStore,
     get_record_store,
@@ -145,6 +147,11 @@ async def run_scrape_job(job: ScrapeJob, proxy: str | None = None):
             geo_coordinates=job.geo_coordinates,
         )
 
+        if job.email_extraction and results:
+            # Plain HTTP from here on: free the browser slot for the next job.
+            await scraper.close()
+            await enrich_places(results)
+
         # Update job with results
         job.results = results
         job.status = JobStatus.COMPLETED
@@ -182,3 +189,34 @@ async def run_scrape_job(job: ScrapeJob, proxy: str | None = None):
 
     finally:
         await scraper.close()
+
+    await _notify_job_finished(job)
+
+
+async def _notify_job_finished(job: ScrapeJob) -> None:
+    """Send ``job.completed`` / ``job.failed`` to the owner's webhooks.
+
+    Runs after the outcome is stored and the browser is released, so a slow
+    receiver delays nothing and a receiver that fetches the results at once
+    finds them. A delivery problem never changes the job's own outcome.
+
+    The payload is a summary, not the places: results can be large, and the
+    results endpoint is where authorisation is enforced.
+    """
+    event = JOB_COMPLETED_EVENT if job.status == JobStatus.COMPLETED else JOB_FAILED_EVENT
+    payload = {
+        "job_id": job.id,
+        "status": job.status.value,
+        "query": job.query,
+        "total": job.total,
+        "error": job.error,
+        "selectors_stale": job.selectors_stale,
+        "empty_unverified": job.empty_unverified,
+        "created_at": job.created_at.isoformat(),
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "results_path": f"/api/v1/google-maps/jobs/{job.id}/results" if event == JOB_COMPLETED_EVENT else None,
+    }
+    try:
+        await fire_event(owner=job.owner, event=event, payload=payload)
+    except Exception as e:
+        logger.error("Job %s: webhook dispatch failed: %s", job.id, type(e).__name__)

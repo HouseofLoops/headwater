@@ -1,0 +1,58 @@
+# Live check of Google Maps search with email extraction.
+#
+# The normal test suite fakes the network. This is the one job that talks to
+# the real Google Maps and to real business websites, so it is NOT a merge
+# gate: Google sometimes blocks cloud servers, and a failure here can mean that
+# rather than a bug. The run summary says which.
+#
+# Email addresses are never printed, because workflow logs can be public.
+name: Maps live check
+
+on:
+  push:
+    branches: [ feat/email-extraction-job-webhooks ]
+  # Only available once this file is on the default branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maps-live-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Search Maps and read websites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      API_KEY: live-check-key
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Start Headwater
+        run: |
+          nohup uvicorn main:app --port 8000 > server.log 2>&1 &
+          curl -sS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:8000/health
+
+      - name: Run the searches
+        run: python scripts/maps_live_check.py
+
+      - name: Show server errors
+        if: failure()
+        run: grep -E "ERROR|WARNING" server.log | sed -E 's/[^ ]+@[^ ]+/<redacted>/g' | tail -30 || true

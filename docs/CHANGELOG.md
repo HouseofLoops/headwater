@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`email_status` and `email_source` on places.** They say why a place has no
+  email (`not_found`, `no_website`, `website_unreadable`, `social_profile_only`)
+  and which page an address was read from.
+
+### Fixed
+
+- **`email_extraction=true` did nothing.** The flag was accepted, documented and
+  stored, but never acted on. Search jobs now read the published email addresses
+  and social links from each place's own website: the linked page, then up to
+  two contact or about pages. These requests go directly to the site, not
+  through the configured proxy.
+- **`job.completed` and `job.failed` webhooks were never sent.** Both could be
+  subscribed to, but only `monitor.changed` was delivered.
+- **`POST /google-maps/webhooks` never returned the signing secret**, so a
+  receiver could not verify deliveries signed with a generated one.
+
 ## [2.2.5] - 2026-11-18
 
 `/google-trends/trending-now` works again, autocomplete recovers on its own from an
