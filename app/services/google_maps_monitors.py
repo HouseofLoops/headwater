@@ -661,7 +661,9 @@ def _pinned_request(validated) -> tuple[str, dict[str, str], dict[str, str]]:
 
     if not validated.ip_addresses:
         return validated.url, {}, {}
-    address = validated.ip_addresses[0]
+    # IPv4 first: many hosts, containers above all, have no IPv6 route, and
+    # pinning removes the client's own fallback to the other family.
+    address = min(validated.ip_addresses, key=lambda ip: ":" in ip)
     if ":" in address:  # IPv6 literals need brackets in a URL
         address = f"[{address}]"
     pinned = httpx.URL(validated.url).copy_with(host=address, port=validated.port)

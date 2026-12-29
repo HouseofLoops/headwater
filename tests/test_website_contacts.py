@@ -159,6 +159,13 @@ class TestFetchContacts:
         assert web.seen[0].headers["host"] == "shop.com"
         assert web.seen[0].extensions["sni_hostname"] == "shop.com"
 
+    async def test_ipv4_is_preferred_over_ipv6(self, web, monkeypatch):
+        """Sorted as strings, "2606:..." precedes "93....", and most containers cannot reach it."""
+        monkeypatch.setattr(url_guard, "_resolve", lambda host, port: ("2606:2800:21f::1", PUBLIC_IP))
+        web.pages["https://shop.com/"] = "<p>info@shop.com</p>"
+        await wc.fetch_contacts("https://shop.com/")
+        assert web.seen[0].url.host == PUBLIC_IP
+
     @pytest.mark.parametrize("target", ["http://127.0.0.1/", "file:///etc/passwd", "https://shop.com:6379/"])
     async def test_ssrf_targets_never_reach_the_network(self, web, target):
         assert (await wc.fetch_contacts(target))["email_status"] == "website_unreadable"
