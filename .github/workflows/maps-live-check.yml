@@ -53,33 +53,6 @@ jobs:
       - name: Run the searches
         run: python scripts/maps_live_check.py
 
-      - name: Diagnose (temporary)
-        if: always()
-        env:
-          PYTHONPATH: .
-        run: |
-          python - <<'PY'
-          import asyncio, httpx
-          from app.core.url_guard import validate_outbound_url as v
-          from app.services import google_maps_monitors as m
-          from app.services.google_maps import website_contacts as wc
-          U = "https://pdxcarstrucksservicecenter.com/"
-          ips = v(U, allowed_hosts=("pdxcarstrucksservicecenter.com",)).ip_addresses
-          print("IPS", ips)
-          async def main():
-              r = await wc.fetch_contacts(U)
-              print("FIXED", r["email_status"], len(r["emails"]))
-              async with httpx.AsyncClient(timeout=10) as c:
-                  for ip in ips:
-                      host = f"[{ip}]" if ":" in ip else ip
-                      try:
-                          x = await c.get(f"https://{host}/", headers={"Host": "pdxcarstrucksservicecenter.com"}, extensions={"sni_hostname": "pdxcarstrucksservicecenter.com"})
-                          print("IP", ip, x.status_code)
-                      except Exception as e:
-                          print("IP", ip, type(e).__name__)
-          asyncio.run(main())
-          PY
-
       - name: Show server errors
         if: failure()
         run: grep -E "ERROR|WARNING" server.log | sed -E 's/[^ ]+@[^ ]+/<redacted>/g' | tail -30 || true
