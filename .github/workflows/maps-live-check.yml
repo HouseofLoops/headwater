@@ -59,18 +59,24 @@ jobs:
           PYTHONPATH: .
         run: |
           python - <<'PY'
-          import asyncio, re, httpx
+          import asyncio, json, re, urllib.request, httpx
           from app.services.google_maps import website_contacts as wc
+          req = urllib.request.Request("http://localhost:8000/api/v1/google-maps/search?timeout=300",
+              data=json.dumps({"query": "PDX Cars Trucks Service Center Gladstone Oregon", "max_results": 1, "email_extraction": True}).encode(),
+              headers={"X-API-Key": "live-check-key", "Content-Type": "application/json"})
+          place = json.load(urllib.request.urlopen(req, timeout=330))["places"][0]
+          print("LISTED", place["name"], place["website"], place["email_status"])
           async def main():
-              async with httpx.AsyncClient(timeout=15, headers={"User-Agent": wc.USER_AGENT}) as c:
-                  for u in ("https://pdxcarstrucksservicecenter.com/", "https://pdxcarstrucksservicecenter.com/contact-us/"):
-                      page = await wc._try_page(c, u)
-                      if not page:
-                          print(u, "unreadable"); continue
-                      h = page[1]
-                      print(u, "chars", len(h), "mailto", h.lower().count("mailto:"), "data-cfemail", h.count("data-cfemail"),
-                            "cdn-cgi/email", h.count("email-protection"), "at-signs", len(re.findall(r"[\w.]+@[\w.]+", h)),
-                            "entity-at", h.count("&#64;") + h.count("&#x40;"), "ends", h.rstrip().endswith("</html>"))
+              async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": wc.USER_AGENT}) as c:
+                  for u in dict.fromkeys([place["website"], "https://pdxcarstrucksservicecenter.com/"]):
+                      try:
+                          r = await c.get(u)
+                      except Exception as e:
+                          print("GET", u, type(e).__name__, str(e)[:150]); continue
+                      h = r.text
+                      print("GET", u, "->", r.url, r.status_code, r.headers.get("server"), "chars", len(h), "mailto", h.lower().count("mailto:"),
+                            "cfemail", h.count("data-cfemail"), "email-protection", h.count("email-protection"),
+                            "title", re.findall(r"<title>(.*?)</title>", h, re.S)[:1])
           asyncio.run(main())
           PY
 
