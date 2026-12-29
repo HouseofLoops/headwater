@@ -21,6 +21,8 @@ address" is never confused with "we could not read the site".
 import asyncio
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
@@ -29,7 +31,7 @@ from selectolax.parser import HTMLParser
 
 from app.core.log_safety import scrub
 from app.core.text_utils import extract_emails
-from app.core.url_guard import UrlNotAllowed, validate_outbound_url
+from app.core.url_guard import UrlNotAllowed, ValidatedUrl, validate_outbound_url
 
 # Shared so there is one implementation of DNS-rebinding protection, not two.
 from app.services.google_maps_monitors import _pinned_request
@@ -42,6 +44,8 @@ MAX_CONTACT_PAGES = 2
 MAX_PAGE_BYTES = 1_500_000
 MAX_REDIRECT_HOPS = 4
 MAX_EMAILS_PER_PLACE = 5
+#: Resolved addresses tried per request before giving up.
+MAX_ADDRESSES = 4
 REQUEST_TIMEOUT_SECONDS = 8.0
 #: Hard ceiling per place, so one slow site cannot stall a job.
 SITE_DEADLINE_SECONDS = 20.0
@@ -175,6 +179,31 @@ def extract_contacts(html: str, page_url: str) -> dict[str, Any]:
     return {"emails": emails[:MAX_EMAILS_PER_PLACE], "social": social, "contact_links": links}
 
 
+@asynccontextmanager
+async def _open_pinned(client: httpx.AsyncClient, validated: ValidatedUrl) -> AsyncIterator[httpx.Response]:
+    """GET a validated URL, trying its addresses in turn until one connects.
+
+    Pinning bypasses the fallback a browser does by itself, and small-business
+    DNS often lists a dead or misconfigured server next to a working one. Only
+    addresses the guard already approved are tried.
+    """
+    addresses = sorted(validated.ip_addresses, key=lambda ip: ":" in ip)[:MAX_ADDRESSES]
+    for position, address in enumerate(addresses, start=1):
+        url, headers, extensions = _pinned_request(validated, address)
+        request = client.build_request("GET", url, headers=headers, extensions=extensions)
+        try:
+            response = await client.send(request, stream=True)
+        except httpx.ConnectError, httpx.ConnectTimeout:
+            if position == len(addresses):
+                raise
+            continue
+        try:
+            yield response
+        finally:
+            await response.aclose()
+        return
+
+
 async def _fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, str] | None:
     """GET one HTML page, validating every hop. None if it is not readable."""
     target = url
@@ -182,8 +211,7 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, str] | 
         host = (urlsplit(target).hostname or "").lower()
         # Resolves DNS synchronously, so it must not run on the event loop.
         validated = await asyncio.to_thread(validate_outbound_url, target, allowed_hosts=(host,), allow_http=True)
-        pinned_url, host_header, extensions = _pinned_request(validated)
-        async with client.stream("GET", pinned_url, headers=host_header, extensions=extensions) as response:
+        async with _open_pinned(client, validated) as response:
             if response.is_redirect:
                 target = urljoin(validated.url, response.headers.get("location", ""))
                 continue

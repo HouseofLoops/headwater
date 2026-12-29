@@ -643,7 +643,7 @@ async def deliver_webhook(
     }
 
 
-def _pinned_request(validated) -> tuple[str, dict[str, str], dict[str, str]]:
+def _pinned_request(validated, address: str | None = None) -> tuple[str, dict[str, str], dict[str, str]]:
     """Rewrite a validated URL to connect to the address it resolved to.
 
     Validating a hostname and then handing the hostname to the HTTP client
@@ -654,6 +654,11 @@ def _pinned_request(validated) -> tuple[str, dict[str, str], dict[str, str]]:
     ``sni_hostname`` extension, so TLS is still verified against the real
     hostname's certificate rather than against a bare IP.
 
+    Args:
+        validated: The result of :func:`validate_outbound_url`.
+        address: Which of ``validated.ip_addresses`` to connect to; chosen
+            automatically when omitted. Must be one of them.
+
     Returns:
         ``(url, host_header, extensions)`` for the pinned request.
     """
@@ -663,7 +668,8 @@ def _pinned_request(validated) -> tuple[str, dict[str, str], dict[str, str]]:
         return validated.url, {}, {}
     # IPv4 first: many hosts, containers above all, have no IPv6 route, and
     # pinning removes the client's own fallback to the other family.
-    address = min(validated.ip_addresses, key=lambda ip: ":" in ip)
+    if address is None:
+        address = min(validated.ip_addresses, key=lambda ip: ":" in ip)
     if ":" in address:  # IPv6 literals need brackets in a URL
         address = f"[{address}]"
     pinned = httpx.URL(validated.url).copy_with(host=address, port=validated.port)

@@ -32,10 +32,13 @@ def web(monkeypatch):
     """A fake internet: {url: html | httpx.Response | Exception}. Records requests."""
     pages: dict = {}
     dns: dict = {}
+    refusing: set[str] = set()
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if request.url.host in refusing:
+            raise httpx.ConnectError("refused")
         url = f"{request.url.scheme}://{request.headers['host']}{request.url.raw_path.decode()}"
         page = pages.get(url)
         if isinstance(page, Exception):
@@ -49,7 +52,7 @@ def web(monkeypatch):
         httpx, "AsyncClient", lambda **kw: real_client(**{**kw, "transport": httpx.MockTransport(handler)})
     )
     monkeypatch.setattr(url_guard, "_resolve", lambda host, port: (dns.get(host, PUBLIC_IP),))
-    pages_api = type("Web", (), {"pages": pages, "dns": dns, "seen": seen})
+    pages_api = type("Web", (), {"pages": pages, "dns": dns, "refusing": refusing, "seen": seen})
     return pages_api
 
 
@@ -158,6 +161,18 @@ class TestFetchContacts:
         assert web.seen[0].url.host == PUBLIC_IP
         assert web.seen[0].headers["host"] == "shop.com"
         assert web.seen[0].extensions["sni_hostname"] == "shop.com"
+
+    async def test_next_address_is_tried_when_one_refuses(self, web, monkeypatch):
+        monkeypatch.setattr(url_guard, "_resolve", lambda host, port: ("93.0.0.1", "93.0.0.2"))
+        web.refusing.add("93.0.0.1")
+        web.pages["https://shop.com/"] = "<p>info@shop.com</p>"
+        assert (await wc.fetch_contacts("https://shop.com/"))["emails"] == ["info@shop.com"]
+        assert [r.url.host for r in web.seen] == ["93.0.0.1", "93.0.0.2"]
+
+    async def test_all_addresses_refusing_is_unreadable(self, web, monkeypatch):
+        monkeypatch.setattr(url_guard, "_resolve", lambda host, port: ("93.0.0.1", "93.0.0.2"))
+        web.refusing.update({"93.0.0.1", "93.0.0.2"})
+        assert (await wc.fetch_contacts("https://shop.com/"))["email_status"] == "website_unreadable"
 
     async def test_ipv4_is_preferred_over_ipv6(self, web, monkeypatch):
         """Sorted as strings, "2606:..." precedes "93....", and most containers cannot reach it."""
